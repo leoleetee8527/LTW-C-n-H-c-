@@ -21,6 +21,9 @@ router.get('/my-orders', AuthMiddleware.verifyToken, OrderController.getMyOrders
 // Xem chi tiết 1 đơn hàng theo ID (kiểm tra quyền chính chủ hoặc admin trong controller)
 router.get('/:id', AuthMiddleware.verifyToken, OrderController.getOrderById);
 
+// Tra cứu nhanh orderId (_id) từ mã đơn hàng orderCode (chỉ lấy _id, yêu cầu đăng nhập)
+router.get('/order-code/:orderCode', AuthMiddleware.verifyToken, OrderController.getOrderIdbyOrderCode);
+
 // Khách hàng gửi thông tin tài khoản ngân hàng nhận hoàn tiền khi đơn đã bị hủy
 router.patch('/:id/refund-info', AuthMiddleware.verifyToken, OrderController.updateRefundInfo);
 

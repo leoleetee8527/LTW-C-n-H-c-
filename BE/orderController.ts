@@ -82,16 +82,15 @@ export class OrderController {
     res: Response,
     next: NextFunction
   ): Promise<void> {
+    // 1. Kiểm tra đăng nhập ngay đầu hàm (trước try/catch) để trả sớm 401 nếu chưa có req.user
+    if (!req.user) {
+      res.status(401).json({
+        success: false,
+        message: 'Chưa đăng nhập'
+      });
+      return;
+    }
     try {
-      // 1. Kiểm tra đăng nhập (req.user được gắn bởi AuthMiddleware.verifyToken)
-      if (!req.user) {
-        res.status(401).json({
-          success: false,
-          message: 'Chưa đăng nhập'
-        });
-        return;
-      }
-
       const {
         serviceId,
         startRankTierId,
@@ -133,11 +132,12 @@ export class OrderController {
       });
 
       // 5. Generate unique orderCode: Thử sinh tối đa 10 lần để đảm bảo không trùng mã đơn trong DB
+      // Dùng Order.exists({ orderCode }) thay vì findOne để tối ưu hiệu năng (chỉ kiểm tra tồn tại, không tải toàn bộ document)
       let orderCode = VietQRService.generateOrderCode();
       let isUnique = false;
       let attempts = 0;
       while (!isUnique && attempts < 10) {
-        const existing = await Order.findOne({ orderCode });
+        const existing = await Order.exists({ orderCode });
         if (!existing) {
           isUnique = true;
         } else {
@@ -252,6 +252,34 @@ export class OrderController {
         success: true,
         count: orders.length,
         orders: ordersWithQR
+      });
+    } catch (error) {
+      next(error);
+    }
+  }
+
+  /**
+   * [CLIENT] Tra cứu nhanh ObjectId (_id) của đơn hàng từ mã orderCode (VD: dùng để điều hướng sang /orders/:id)
+   */
+  public static async getOrderIdbyOrderCode(
+    req: Request<{ orderCode: string }>,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> {
+    try {
+      const { orderCode } = req.params;
+      // Chuẩn hóa orderCode sang chữ hoa (khớp với uppercase: true ở Schema) và chỉ select trường _id cho nhẹ
+      const order = await Order.findOne({ orderCode: orderCode.toUpperCase() }).select('_id');
+      if (!order) {
+        res.status(404).json({
+          success: false,
+          message: 'Không tìm thấy đơn hàng'
+        });
+        return;
+      }
+      res.status(200).json({
+        success: true,
+        orderId: order._id
       });
     } catch (error) {
       next(error);

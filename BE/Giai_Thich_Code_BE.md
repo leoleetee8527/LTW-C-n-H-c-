@@ -77,22 +77,26 @@ Class `OrderController` chứa các phương thức `static async` theo chuẩn 
 - **Xử lý:** Kiểm tra thiếu 3 ID bắt buộc thì trả HTTP `400`. Gọi `PriceCalculator.calculate(...)` để tính toán `basePrice`, `multiplier`, `totalPrice`, `appliedOptions`.
 - **Output:** HTTP `200` trả về bảng giá chi tiết cho Frontend hiển thị trước khi đặt đơn.
 
-#### 2) `createOrder` — Tạo đơn hàng mới (D69–D186)
-- **Bước 1 — Xác thực & Validate:** Kiểm tra `req.user` (nếu chưa có trả `401`). Kiểm tra đủ 3 ID dịch vụ/rank và `accountInfo.inGameAccount`, `accountInfo.inGamePassword` (thiếu trả `400`).
-- **Bước 2 — Tính lại giá ở Backend (D113–D118):** Luôn gọi lại `PriceCalculator.calculate(...)` ở server, **tuyệt đối không tin giá tiền gửi từ Frontend** để chống sửa request/gian lận giá.
-- **Bước 3 — Sinh mã đơn & mã chuyển khoản (D120–D137):**
-  - Dùng vòng `while` tối đa `10` lần gọi `VietQRService.generateOrderCode()` và kiểm tra `Order.findOne({ orderCode })` để đảm bảo không trùng lặp.
-  - Sinh `transferCode = VietQRService.generateTransferCode()`, ghép thành `transferMessage = "NAP " + transferCode"`.
-- **Bước 4 — Lưu DB & trả VietQR (D139–D182):**
+#### 2) `createOrder` — Tạo đơn hàng mới
+- **Bước 1 — Xác thực & Validate:** Kiểm tra `req.user` ngay đầu hàm (trước khối `try/catch`, nếu chưa có trả `401`). Kiểm tra đủ 3 ID dịch vụ/rank và `accountInfo.inGameAccount`, `accountInfo.inGamePassword` (thiếu trả `400`).
+- **Bước 2 — Tính lại giá ở Backend:** Luôn gọi lại `PriceCalculator.calculate(...)` ở server, **tuyệt đối không tin giá tiền gửi từ Frontend** để chống sửa request/gian lận giá.
+- **Bước 3 — Sinh mã đơn & mã chuyển khoản:**
+  - Dùng vòng `while` tối đa `10` lần gọi `VietQRService.generateOrderCode()` và kiểm tra `Order.exists({ orderCode })` (dùng `.exists()` thay vì `.findOne()` để tối ưu hiệu năng — chỉ kiểm tra tồn tại chứ không tải toàn bộ document).
+  - Sinh `transferCode = VietQRService.generateTransferCode()`, ghép thành `transferMessage = "NAP " + transferCode`.
+- **Bước 4 — Lưu DB & trả VietQR:**
   - Lưu `Order.create(...)` với `userId: req.user.id`, `customOptions: priceResult.appliedOptions || []`, trim các chuỗi đầu vào (trừ `inGamePassword` giữ nguyên), `paymentStatus: 'pending'`, `orderStatus: 'pending'`.
   - Tạo `qrUrl = VietQRService.generateVietQRUrl(transferMessage, newOrder.totalPrice)` và trả về HTTP `201` kèm thông tin ngân hàng `bankInfo`.
 
-#### 3) `getMyOrders` — Lấy danh sách đơn của khách hàng hiện tại (D188–D235)
+#### 3) `getMyOrders` — Lấy danh sách đơn của khách hàng hiện tại
 - Kiểm tra `req.user` (`401`).
 - Query `Order.find({ userId: req.user.id })`, `.populate(...)` tên/ảnh dịch vụ và bậc rank, sắp xếp mới nhất lên đầu `.sort({ createdAt: -1 })`.
 - Dùng `.map()` chuyển mỗi document thành object thường (`order.toObject()`) rồi gắn thêm `transferCode` (fallback `order.orderCode.toLowerCase()`), `transferMessage`, `bankInfo`, `qrUrl`.
 
-#### 4) `getOrderById` — Xem chi tiết 1 đơn hàng (D237–D300)
+#### 4) `getOrderIdbyOrderCode` — Tra cứu nhanh `_id` từ mã đơn `orderCode`
+- **Mục đích:** Khi người dùng hoặc hệ thống chỉ có mã đơn hàng (VD: `ORD12345`) và cần lấy MongoDB `_id` để điều hướng sang trang chi tiết `/orders/:id`.
+- **Xử lý:** Chuẩn hóa `orderCode.toUpperCase()` (khớp với `uppercase: true` trong Schema) và dùng `.select('_id')` để chỉ lấy duy nhất trường `_id` cho nhẹ và không làm lộ thông tin đơn. Không tìm thấy trả `404`, tìm thấy trả `200` với `{ success: true, orderId: order._id }`.
+
+#### 5) `getOrderById` — Xem chi tiết 1 đơn hàng
 - Kiểm tra đăng nhập (`401`).
 - Tìm theo `id` kèm populate `userId` (`name`, `email`, `phoneNumber`), `serviceId`, `startRankTierId`, `targetRankTierId`. Không thấy trả `404`.
 - **Phân quyền (Authorization) (D266–D275):** Chỉ cho phép xem nếu `req.user.role === 'admin'` **hoặc** `orderUserId === req.user.id`. Nếu người dùng khác cố truy cập ID đơn của người khác -> trả `403 Forbidden`.
@@ -132,15 +136,18 @@ Class `OrderController` chứa các phương thức `static async` theo chuẩn 
 ### 2.3. [`orderRoutes.ts`](file:///d:/LTW%20cần%20học/BE/orderRoutes.ts) — Định Tuyến API Đơn Hàng
 
 ```ts
-router.post('/calculate', OrderController.calculateOrderPrice);       // Public
-router.get('/:id/payment-status', OrderController.getPaymentStatus);  // Public
+router.post('/calculate', OrderController.calculateOrderPrice);                                  // Public
+router.get('/:id/payment-status', OrderController.getPaymentStatus);                             // Public
 router.post('/', AuthMiddleware.verifyToken, OrderController.createOrder);
 router.get('/my-orders', AuthMiddleware.verifyToken, OrderController.getMyOrders);
 router.get('/:id', AuthMiddleware.verifyToken, OrderController.getOrderById);
+router.get('/order-code/:orderCode', AuthMiddleware.verifyToken, OrderController.getOrderIdbyOrderCode);
 router.patch('/:id/refund-info', AuthMiddleware.verifyToken, OrderController.updateRefundInfo);
 ```
 
-- **Điểm tinh tế cần nhớ:** Route `GET /my-orders` được đặt **trước** `GET /:id`. Nếu đặt ngược lại, khi client gọi `/orders/my-orders`, Express sẽ khớp nhầm vào `/:id` với `id = "my-orders"`, dẫn tới lỗi CastError của MongoDB!
+- **Điểm tinh tế cần nhớ:**
+  - Route `GET /my-orders` được đặt **trước** `GET /:id`. Nếu đặt ngược lại, khi client gọi `/orders/my-orders`, Express sẽ khớp nhầm vào `/:id` với `id = "my-orders"`, dẫn tới lỗi CastError của MongoDB!
+  - Route `GET /order-code/:orderCode` có 2 phân đoạn path (`/order-code/...`) nên không bị xung đột với `GET /:id` (chỉ có 1 phân đoạn).
 - Các route cần đăng nhập đều đi qua middleware `AuthMiddleware.verifyToken` để giải mã JWT và gán `req.user`.
 
 ---
